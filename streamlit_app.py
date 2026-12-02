@@ -23,10 +23,9 @@ if not st.session_state.autenticato:
                 st.error("❌ PIN errato!")
     st.stop()
 
-# 2. CONNESSIONE AL GOOGLE SHEET DA STREAMLIT CLOUD
+# 2. CONNESSIONE AL GOOGLE SHEET
 @st.cache_resource
 def get_worksheet():
-    # Accetta sia il JSON incollato intero come testo in GOOGLE_JSON, sia il formato TOML [gcp_service_account]
     if "GOOGLE_JSON" in st.secrets:
         creds_dict = json.loads(st.secrets["GOOGLE_JSON"])
     else:
@@ -49,20 +48,33 @@ except Exception as e:
 # 3. FUNZIONE CHE CONTROLLA E SCRIVE SUL FOGLIO GOOGLE (SIA OK CHE KO)
 def normalizza_input(valore):
     testo = valore.strip().upper()
-    # Se nella stringa c'è scritto "en00000443" (alcuni lettori NFC Android leggono anche il prefisso "en"), lo pulisce!
-    if testo.startswith("EN") and testo[2:].isdigit():
-        testo = testo[2:]
-    # Se è un numero di matricola (es. "443" o "00000443"), lo porta sempre a 8 cifre ("00000443")
-    if testo.isdigit():
-        return testo.zfill(8), "BADGE/MATRICOLA"
-    # Se è un Nome e Cognome, ordina le parole ("Mario Rossi" == "Rossi Mario")
-    return " ".join(sorted(testo.split())), "MANUALE"
+    if "|" in testo:
+        uid_letto, mat_letta = testo.split("|", 1)
+    else:
+        uid_letto, mat_letta = "MANUALE", testo
+
+    # Pulisce eventuale prefisso NDEF "en" e normalizza i numeri a 8 cifre ("443" -> "00000443")
+    if mat_letta.startswith("EN") and mat_letta[2:].isdigit():
+        mat_letta = mat_letta[2:]
+        
+    if mat_letta.isdigit():
+        mat_norm = mat_letta.zfill(8)
+        return mat_norm, uid_letto if uid_letto != "MANUALE" else "MATRICOLA", mat_norm
+    elif mat_letta == "N/D" and uid_letto != "MANUALE":
+        return uid_letto, uid_letto, "SOLO_UID"
+    else:
+        nome_norm = " ".join(sorted(mat_letta.split()))
+        return nome_norm, "MANUALE", mat_letta
 
 def verifica_e_registra(valore_letto):
     ora_attuale = datetime.now(ZoneInfo("Europe/Rome")).strftime("%H:%M:%S")
-    id_controllo, tipo = normalizza_input(valore_letto)
-    testo_originale = valore_letto.strip().upper()
+    id_controllo, uid_colonna, mat_colonna = normalizza_input(valore_letto)
     
+    if uid_colonna not in ["MANUALE", "MATRICOLA"]:
+        etichetta_display = f"Matricola: {mat_colonna} (Badge: {uid_colonna})"
+    else:
+        etichetta_display = id_controllo
+        
     tutte_le_righe = sheet.get_all_values()
     
     primo_ritiro_ok = None
@@ -72,46 +84,112 @@ def verifica_e_registra(valore_letto):
         if len(riga) >= 4:
             if riga[3] == "OK":
                 totale_ok += 1
-            if riga[0] == id_controllo and riga[3] == "OK":
+            if (riga[0] == id_controllo or (uid_colonna not in ["MANUALE", "MATRICOLA"] and riga[1] == uid_colonna)) and riga[3] == "OK":
                 if not primo_ritiro_ok:
                     primo_ritiro_ok = riga
 
     if primo_ritiro_ok:
         esito = "KO"
-        sheet.append_row([id_controllo, tipo, testo_originale, esito, ora_attuale])
+        sheet.append_row([id_controllo, uid_colonna, mat_colonna, esito, ora_attuale])
         ora_primo_ritiro = primo_ritiro_ok[4] if len(primo_ritiro_ok) > 4 else "precedentemente"
         st.session_state.ultimo_esito = {
             "ok": False,
-            "display": id_controllo,
+            "display": etichetta_display,
             "ora_precedente": ora_primo_ritiro,
             "ora_ko": ora_attuale
         }
     else:
         esito = "OK"
-        sheet.append_row([id_controllo, tipo, testo_originale, esito, ora_attuale])
+        sheet.append_row([id_controllo, uid_colonna, mat_colonna, esito, ora_attuale])
         totale_ok += 1
         st.session_state.ultimo_esito = {
             "ok": True,
-            "display": id_controllo,
+            "display": etichetta_display,
             "ora": ora_attuale,
             "totale": totale_ok
         }
 
-# 4. INTERFACCIA SMARTPHONE / TABLET
+# 4. INTERFACCIA CON PULSANTE JAVASCRIPT WEB NFC NATIVO (SENZA IFRAME!)
 st.title("🎄 Consegna Panettoni")
 
+st.html("""
+<div style="text-align: center; margin-bottom: 10px;">
+  <button id="btnNfc" onclick="window.attivaWebNFC()" style="background:#1976d2; color:white; border:none; padding:16px; width:100%; border-radius:10px; font-size:18px; font-weight:bold; cursor:pointer; box-shadow: 0 3px 6px rgba(0,0,0,0.15);">
+    📲 ATTIVA LETTORE NFC DEL TELEFONO
+  </button>
+  <p id="statoNfc" style="font-size:13px; color:#555; margin:6px 0 0 0;">
+    Su Android (Chrome): tocca il bottone blu una volta e poi appoggia i badge dietro al telefono.
+  </p>
+</div>
+
+<script>
+window.attivaWebNFC = async function() {
+  const btn = document.getElementById('btnNfc');
+  const status = document.getElementById('statoNfc');
+  
+  if (!('NDEFReader' in window)) {
+    alert("⚠️ Il Web NFC diretto richiede uno smartphone/tablet Android con il browser Google Chrome!");
+    return;
+  }
+  
+  try {
+    const ndef = new NDEFReader();
+    await ndef.scan();
+    btn.style.background = "#0d47a1";
+    btn.style.border = "3px dashed #82b1ff";
+    btn.innerText = "🟢 NFC ATTIVO: AVVICINA IL BADGE";
+    status.innerText = "Sensore pronto! Appoggia il badge sul retro del telefono...";
+    
+    ndef.onreading = event => {
+      let uid = event.serialNumber ? event.serialNumber.replace(/:/g, '').toUpperCase() : "BADGE";
+      let matricola = "N/D";
+      
+      if (event.message && event.message.records) {
+        for (const record of event.message.records) {
+          if (record.recordType === "text") {
+            const decoder = new TextDecoder(record.encoding || "utf-8");
+            matricola = decoder.decode(record.data);
+          }
+        }
+      }
+      
+      let valoreCompleto = uid + "|" + matricola;
+      status.innerText = "✅ Letto: " + valoreCompleto + " (Invio in corso...)";
+      
+      // Inserisce automaticamente il valore nella casella di Streamlit e preme il bottone di invio!
+      const inputEl = document.querySelector('input[aria-label="Badge o Nominativo:"]');
+      if (inputEl) {
+        const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+        nativeSetter.call(inputEl, valoreCompleto);
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+        
+        setTimeout(() => {
+          const submitBtn = document.querySelector('button[kind="primaryFormSubmit"]');
+          if (submitBtn) submitBtn.click();
+        }, 150);
+      }
+    };
+  } catch (err) {
+    alert("Errore NFC: " + err + "\\nVerifica che l'NFC sia acceso nelle impostazioni del telefono.");
+  }
+};
+</script>
+""")
+
+# 5. FORM PER INSERIMENTO AUTOMATICO (DA NFC) O MANUALE (NOME / MATRICOLA)
 with st.form(key="form_principale", clear_on_submit=True):
     valore_input = st.text_input(
-        "Tocca qui e passa il Badge (con Tastiera NFC) oppure scrivi Matricola / Nome:",
-        placeholder="Es. 00000443 oppure ROSSI MARIO"
+        "Badge o Nominativo:",
+        placeholder="Passa il badge oppure scrivi 443 o ROSSI MARIO"
     )
     submit_btn = st.form_submit_button("✅ VERIFICA E REGISTRA", use_container_width=True, type="primary")
 
 if submit_btn and len(valore_input.strip()) >= 1:
-    with st.spinner("Verifica in corso..."):
+    with st.spinner("Controllo in corso..."):
         verifica_e_registra(valore_input)
 
-# 5. SEMAFORO VERDE (OK) / ROSSO (KO)
+# 6. SEMAFORO VERDE (OK) / ROSSO (KO)
 if "ultimo_esito" in st.session_state:
     esito = st.session_state.ultimo_esito
     if esito["ok"]:
