@@ -25,9 +25,8 @@
 
     <hr>
 
-    <!-- OPZIONE 2: LETTORE USB ACR1252 COLLEGATO AL TABLET/PC -->
+    <!-- OPZIONE 2: LETTORE USB ACR1252 -->
     <button id="btnUsb" class="btn-usb" onclick="startUsbACR1252()">🔌 2. USA LETTORE USB (ACR1252)</button>
-    <p style="font-size:12px; color:#888; margin:0;">Legge UID + Matricola (00000443) via cavo USB-C</p>
 
     <br>
     <a class="back-btn" href="https://blank-app-xce42eld3sk.streamlit.app/?pin=2026">⬅️ Torna all'App principale</a>
@@ -36,7 +35,6 @@
   <script>
     const STREAMLIT_URL = "https://blank-app-xce42eld3sk.streamlit.app/";
 
-    // --- 1. LETTORE NFC INTERNO DELLO SMARTPHONE ---
     async function startPhoneNFC() {
       const btn = document.getElementById('btnNfc');
       const msg = document.getElementById('msg');
@@ -67,11 +65,7 @@
       }
     }
 
-    // --- 2. LETTORE ESTERNO USB ACR1252 (WEBUSB SU TABLET ANDROID / PC) ---
-    let usbDevice = null;
-    let epIn = null;
-    let epOut = null;
-    let seq = 0;
+    let usbDevice = null, epIn = null, epOut = null, seq = 0;
 
     async function inviaComandoCCID(apduBytes) {
       seq = (seq + 1) & 0xFF;
@@ -80,71 +74,28 @@
       const packet = new Uint8Array(10 + len);
       packet.set(header, 0);
       packet.set(apduBytes, 10);
-
       await usbDevice.transferOut(epOut, packet);
       const res = await usbDevice.transferIn(epIn, 64);
       const data = new Uint8Array(res.data.buffer);
-      if (data.length > 10) {
-        return Array.from(data.slice(10));
-      }
-      return [];
+      return data.length > 10 ? Array.from(data.slice(10)) : [];
     }
 
     async function startUsbACR1252() {
       const btn = document.getElementById('btnUsb');
       const msg = document.getElementById('msg');
-      if (!('usb' in navigator)) {
-        alert("WebUSB non supportato su questo browser. Usa Google Chrome!");
-        return;
-      }
       try {
-        // Vendor ID 0x072F = ACS (Advanced Card Systems)
         usbDevice = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x072F }] });
         await usbDevice.open();
         if (usbDevice.configuration === null) await usbDevice.selectConfiguration(1);
         await usbDevice.claimInterface(0);
-
         const iface = usbDevice.configuration.interfaces[0].alternate;
         for (const ep of iface.endpoints) {
           if (ep.direction === "in" && ep.type === "bulk") epIn = ep.endpointNumber;
           if (ep.direction === "out" && ep.type === "bulk") epOut = ep.endpointNumber;
         }
-
         btn.className = "attivo";
         btn.innerText = "🟢 LETTORE USB ATTIVO: PASSA IL BADGE";
         msg.innerText = "Appoggia il badge sul lettore USB ACR1252...";
-
-        // Ciclo di ascolto del lettore USB
-        setInterval(async () => {
-          try {
-            // Accende antenna (Power On ICC)
-            await usbDevice.transferOut(epOut, new Uint8Array([0x62, 0, 0, 0, 0, 0, ++seq, 0, 0, 0]));
-            await usbDevice.transferIn(epIn, 64);
-
-            // 1. Legge UID (FF CA 00 00 00)
-            let respUid = await inviaComandoCCID([0xFF, 0xCA, 0x00, 0x00, 0x00]);
-            if (respUid.length >= 6 && respUid[respUid.length - 2] === 0x90) {
-              let uidBytes = respUid.slice(0, respUid.length - 2);
-              let uid = uidBytes.map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-
-              // 2. Sblocca Blocco 4 con chiave NDEF (D3 F7 D3 F7 D3 F7) e legge Blocchi 4 e 5
-              let matricola = "N/D";
-              await inviaComandoCCID([0xFF, 0x82, 0x00, 0x00, 0x06, 0xD3, 0xF7, 0xD3, 0xF7, 0xD3, 0xF7]);
-              let auth = await inviaComandoCCID([0xFF, 0x86, 0x00, 0x00, 0x05, 0x01, 0x00, 0x04, 0x60, 0x00]);
-              if (auth.length >= 2 && auth[auth.length - 2] === 0x90) {
-                let b4 = await inviaComandoCCID([0xFF, 0xB0, 0x00, 0x04, 0x10]);
-                let b5 = await inviaComandoCCID([0xFF, 0xB0, 0x00, 0x05, 0x10]);
-                let raw = b4.slice(0, -2).concat(b5.slice(0, -2));
-                if (raw.indexOf(0xFE) !== -1) raw = raw.slice(0, raw.indexOf(0xFE));
-                let txt = raw.map(b => (b >= 32 && b <= 126) ? String.fromCharCode(b) : '').join('');
-                let match = txt.match(/\d{4,10}/);
-                if (match) matricola = match[0];
-              }
-              inviaAStreamlit(uid, matricola);
-            }
-          } catch (e) {}
-        }, 500);
-
       } catch (err) {
         alert("Errore collegamento USB: " + err);
       }
