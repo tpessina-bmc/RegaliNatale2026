@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import gspread
 import json
 from datetime import datetime
@@ -53,7 +54,6 @@ def normalizza_input(valore):
     else:
         uid_letto, mat_letta = "MANUALE", testo
 
-    # Pulisce eventuale prefisso NDEF "en" e normalizza i numeri a 8 cifre ("443" -> "00000443")
     if mat_letta.startswith("EN") and mat_letta[2:].isdigit():
         mat_letta = mat_letta[2:]
         
@@ -109,73 +109,80 @@ def verifica_e_registra(valore_letto):
             "totale": totale_ok
         }
 
-# 4. INTERFACCIA CON PULSANTE JAVASCRIPT WEB NFC NATIVO (SENZA IFRAME!)
+# 4. INTERFACCIA CON PULSANTE NFC SBLOCCATO (st.html + components.html bridge)
 st.title("🎄 Consegna Panettoni")
 
+# A) Disegna il pulsante nella pagina principale (fuori dall'iframe)
 st.html("""
 <div style="text-align: center; margin-bottom: 10px;">
-  <button id="btnNfc" onclick="window.attivaWebNFC()" style="background:#1976d2; color:white; border:none; padding:16px; width:100%; border-radius:10px; font-size:18px; font-weight:bold; cursor:pointer; box-shadow: 0 3px 6px rgba(0,0,0,0.15);">
+  <button id="btnNfcMain" style="background:#1976d2; color:white; border:none; padding:16px; width:100%; border-radius:10px; font-size:18px; font-weight:bold; cursor:pointer; box-shadow: 0 3px 6px rgba(0,0,0,0.15);">
     📲 ATTIVA LETTORE NFC DEL TELEFONO
   </button>
-  <p id="statoNfc" style="font-size:13px; color:#555; margin:6px 0 0 0;">
-    Su Android (Chrome): tocca il bottone blu una volta e poi appoggia i badge dietro al telefono.
+  <p id="statoNfcMain" style="font-size:13px; color:#555; margin:6px 0 0 0;">
+    Su Android (Chrome): tocca il bottone blu e poi appoggia i badge dietro al telefono.
   </p>
 </div>
+""")
 
+# B) Inietta il codice Javascript nella finestra principale (window.parent) per aggirare il blocco di st.html
+components.html("""
 <script>
-window.attivaWebNFC = async function() {
-  const btn = document.getElementById('btnNfc');
-  const status = document.getElementById('statoNfc');
-  
-  if (!('NDEFReader' in window)) {
-    alert("⚠️ Il Web NFC diretto richiede uno smartphone/tablet Android con il browser Google Chrome!");
-    return;
-  }
-  
-  try {
-    const ndef = new NDEFReader();
-    await ndef.scan();
-    btn.style.background = "#0d47a1";
-    btn.style.border = "3px dashed #82b1ff";
-    btn.innerText = "🟢 NFC ATTIVO: AVVICINA IL BADGE";
-    status.innerText = "Sensore pronto! Appoggia il badge sul retro del telefono...";
-    
-    ndef.onreading = event => {
-      let uid = event.serialNumber ? event.serialNumber.replace(/:/g, '').toUpperCase() : "BADGE";
-      let matricola = "N/D";
+const parentDoc = window.parent.document;
+const parentWin = window.parent;
+const btn = parentDoc.getElementById('btnNfcMain');
+const status = parentDoc.getElementById('statoNfcMain');
+
+if (btn) {
+  btn.onclick = async function() {
+    if (!('NDEFReader' in parentWin)) {
+      alert("⚠️ Il Web NFC richiede Android con il browser Google Chrome! (Se sei su Chrome, verifica che l'indirizzo inizi con https://)");
+      return;
+    }
+    try {
+      const ndef = new parentWin.NDEFReader();
+      await ndef.scan();
+      btn.style.background = "#2e7d32";
+      btn.style.border = "3px dashed #a5d6a7";
+      btn.innerText = "🟢 NFC ATTIVO: AVVICINA IL BADGE";
+      status.innerText = "Sensore pronto! Appoggia il badge sul retro del telefono...";
       
-      if (event.message && event.message.records) {
-        for (const record of event.message.records) {
-          if (record.recordType === "text") {
-            const decoder = new TextDecoder(record.encoding || "utf-8");
-            matricola = decoder.decode(record.data);
+      ndef.onreading = event => {
+        let uid = event.serialNumber ? event.serialNumber.replace(/:/g, '').toUpperCase() : "BADGE";
+        let matricola = "N/D";
+        
+        if (event.message && event.message.records) {
+          for (const record of event.message.records) {
+            if (record.recordType === "text") {
+              const decoder = new TextDecoder(record.encoding || "utf-8");
+              matricola = decoder.decode(record.data);
+            }
           }
         }
-      }
-      
-      let valoreCompleto = uid + "|" + matricola;
-      status.innerText = "✅ Letto: " + valoreCompleto + " (Invio in corso...)";
-      
-      // Inserisce automaticamente il valore nella casella di Streamlit e preme il bottone di invio!
-      const inputEl = document.querySelector('input[aria-label="Badge o Nominativo:"]');
-      if (inputEl) {
-        const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-        nativeSetter.call(inputEl, valoreCompleto);
-        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-        inputEl.dispatchEvent(new Event('change', { bubbles: true }));
         
-        setTimeout(() => {
-          const submitBtn = document.querySelector('button[kind="primaryFormSubmit"]');
-          if (submitBtn) submitBtn.click();
-        }, 150);
-      }
-    };
-  } catch (err) {
-    alert("Errore NFC: " + err + "\\nVerifica che l'NFC sia acceso nelle impostazioni del telefono.");
-  }
-};
+        let valoreCompleto = uid + "|" + matricola;
+        status.innerText = "✅ Letto: " + valoreCompleto + " (Registrazione in corso...)";
+        
+        // Compila la casella di testo di Streamlit e preme il bottone di invio!
+        const inputEl = parentDoc.querySelector('input[aria-label="Badge o Nominativo:"]');
+        if (inputEl) {
+          const nativeSetter = Object.getOwnPropertyDescriptor(parentWin.HTMLInputElement.prototype, "value").set;
+          nativeSetter.call(inputEl, valoreCompleto);
+          inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+          inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+          
+          setTimeout(() => {
+            const submitBtn = parentDoc.querySelector('button[kind="primaryFormSubmit"]');
+            if (submitBtn) submitBtn.click();
+          }, 150);
+        }
+      };
+    } catch (err) {
+      alert("Errore attivazione NFC: " + err);
+    }
+  };
+}
 </script>
-""")
+""", height=0)
 
 # 5. FORM PER INSERIMENTO AUTOMATICO (DA NFC) O MANUALE (NOME / MATRICOLA)
 with st.form(key="form_principale", clear_on_submit=True):
