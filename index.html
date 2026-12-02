@@ -37,17 +37,28 @@
         ndef.onreading = event => {
           let uid = event.serialNumber ? event.serialNumber.replace(/:/g, '').toUpperCase() : "BADGE";
           let matricola = "N/D";
+
           if (event.message && event.message.records) {
             for (const record of event.message.records) {
-              if (record.recordType === "text") {
-                const decoder = new TextDecoder(record.encoding || "utf-8");
-                matricola = decoder.decode(record.data);
-              }
+              try {
+                // Legge i byte grezzi del record qualunque sia il formato
+                const bytes = new Uint8Array(record.data.buffer, record.data.byteOffset, record.data.byteLength);
+                let rawText = new TextDecoder("utf-8").decode(bytes);
+                
+                // Cerca una sequenza di cifre (es. 00000443) dentro il testo letto
+                let match = rawText.match(/\d{4,10}/);
+                if (match) {
+                  matricola = match[0];
+                  break;
+                } else if (rawText.trim().length > 0) {
+                  matricola = rawText.replace(/^en/i, '').trim();
+                }
+              } catch (e) {}
             }
           }
-          btn.innerText = "✅ LETTO: " + matricola + "!";
-          msg.innerText = "Verifica in corso su Streamlit...";
-          // Rimanda automaticamente alla tua app Python su Streamlit con i dati del badge!
+
+          btn.innerText = "✅ LETTO: " + uid + " (" + matricola + ")";
+          msg.innerText = "Invio a Streamlit in corso...";
           window.location.href = STREAMLIT_URL + "?pin=2026&badge=" + encodeURIComponent(uid + "|" + matricola);
         };
       } catch (err) {
