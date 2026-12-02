@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Scanner NFC Panettoni</title>
+  <style>
+    body { font-family: Arial, sans-serif; text-align: center; padding: 20px; background: #121212; color: white; margin: 0; }
+    .box { background: #1e1e1e; padding: 25px; border-radius: 16px; max-width: 400px; margin: 20px auto; box-shadow: 0 4px 15px rgba(0,0,0,0.5); }
+    button { background: #1976d2; color: white; border: none; padding: 20px; width: 100%; border-radius: 12px; font-size: 20px; font-weight: bold; cursor: pointer; }
+    .attivo { background: #2e7d32; border: 3px dashed #a5d6a7; }
+    .back-btn { display: inline-block; margin-top: 20px; color: #90caf9; text-decoration: none; font-size: 16px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>📲 Scanner NFC Badge</h2>
+    <p id="msg">Tocca il pulsante qui sotto per attivare l'antenna NFC e avvicina il badge aziendale:</p>
+    <button id="btn" onclick="startNFC()">ATTIVA ANTENNA NFC</button>
+    <br>
+    <a class="back-btn" href="https://blank-app-xce42eld3sk.streamlit.app/?pin=2026">⬅️ Torna all'App senza scansionare</a>
+  </div>
+
+  <script>
+    const STREAMLIT_URL = "https://blank-app-xce42eld3sk.streamlit.app/";
+
+    async function startNFC() {
+      const btn = document.getElementById('btn');
+      const msg = document.getElementById('msg');
+      try {
+        const ndef = new NDEFReader();
+        await ndef.scan();
+        btn.className = "attivo";
+        btn.innerText = "🟢 AVVICINA ORA IL BADGE...";
+        msg.innerText = "Appoggia il badge sul retro del telefono";
+
+        ndef.onreading = event => {
+          let uid = event.serialNumber ? event.serialNumber.replace(/:/g, '').toUpperCase() : "BADGE";
+          let matricola = "N/D";
+          if (event.message && event.message.records) {
+            for (const record of event.message.records) {
+              if (record.recordType === "text") {
+                const decoder = new TextDecoder(record.encoding || "utf-8");
+                matricola = decoder.decode(record.data);
+              }
+            }
+          }
+          btn.innerText = "✅ LETTO: " + matricola + "!";
+          msg.innerText = "Verifica in corso su Streamlit...";
+          // Rimanda automaticamente alla tua app Python su Streamlit con i dati del badge!
+          window.location.href = STREAMLIT_URL + "?pin=2026&badge=" + encodeURIComponent(uid + "|" + matricola);
+        };
+      } catch (err) {
+        alert("Errore NFC: " + err);
+      }
+    }
+  </script>
+</body>
+</html>
