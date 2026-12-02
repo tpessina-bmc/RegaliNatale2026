@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 st.set_page_config(page_title="Consegna Panettoni", page_icon="🎄", layout="centered")
 
 # Inserisci qui il link della tua GitHub Page appena la attivi al Passo 3!
-URL_SCANNER_GITHUB = "https://TUO_USERNAME_GITHUB.github.io/RegaliNatale2026/"
+URL_SCANNER_GITHUB = "https://tpessina-bmc.github.io/RegaliNatale2026/"
 
 # 1. PIN DI SICUREZZA ADDETTI
 PIN_SEGRETO = "2026"
